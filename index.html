@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NFL Scores</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #fff; --text: #1a1d23; --muted: #6b7280;
+    --border: #e2e5ea; --accent: #013369; --live: #d50a0a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --card: #1b1e24; --text: #e8eaed; --muted: #9aa0a8; --border: #2b2f37; --accent: #6fa8ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 20px 16px 8px; max-width: 1100px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; }
+  .sub { color: var(--muted); font-size: .9rem; }
+  nav { position: sticky; top: 0; background: var(--bg); z-index: 1; border-bottom: 1px solid var(--border); }
+  .weeks { display: flex; gap: 6px; overflow-x: auto; padding: 10px 16px; max-width: 1100px; margin: 0 auto; scrollbar-width: thin; }
+  .weeks button {
+    flex: 0 0 auto; border: 1px solid var(--border); background: var(--card); color: var(--text);
+    padding: 6px 12px; border-radius: 999px; cursor: pointer; font-size: .85rem; white-space: nowrap;
+  }
+  .weeks button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .game { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+  .row img { width: 28px; height: 28px; object-fit: contain; }
+  .name { flex: 1; }
+  .rec { color: var(--muted); font-size: .75rem; margin-left: 4px; }
+  .score { font-weight: 700; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+  .loser { color: var(--muted); }
+  .loser .score { font-weight: 500; }
+  .status { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: .8rem; color: var(--muted); display: flex; justify-content: space-between; }
+  .status.live { color: var(--live); font-weight: 600; }
+  .day { margin: 18px 0 8px; font-size: .95rem; color: var(--muted); font-weight: 600; }
+  .msg { color: var(--muted); padding: 40px 0; text-align: center; }
+  footer { text-align: center; color: var(--muted); font-size: .75rem; padding: 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NFL Scores</h1>
+  <div class="sub" id="season">Loading season…</div>
+</header>
+<nav><div class="weeks" id="weeks"></div></nav>
+<main id="games"><div class="msg">Loading…</div></main>
+<footer>Data from ESPN's public scoreboard feed. Live games refresh every 30 seconds.</footer>
+
+<script>
+const API = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard";
+const POST_NAMES = { 1: "Wild Card", 2: "Divisional", 3: "Conf. Championship", 4: "Pro Bowl", 5: "Super Bowl" };
+
+let season, tabs = [], current, refreshTimer;
+
+async function getJSON(params) {
+  const res = await fetch(API + "?" + new URLSearchParams(params));
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+
+async function init() {
+  try {
+    const data = await getJSON({});
+    season = data.season.year;
+    // NFL season spans two calendar years (e.g. 2026 season ends Feb 2027)
+    document.getElementById("season").textContent = `${season} season`;
+
+    tabs = [];
+    for (let w = 1; w <= 18; w++) tabs.push({ type: 2, week: w, label: `Week ${w}` });
+    for (let w = 1; w <= 5; w++) if (w !== 4) tabs.push({ type: 3, week: w, label: POST_NAMES[w] });
+
+    // Default to the current week (or Week 1 during preseason)
+    const t = data.season.type, w = data.week?.number;
+    let idx = tabs.findIndex(x => x.type === t && x.week === w);
+    if (idx < 0) idx = t === 3 ? tabs.length - 1 : 0;
+
+    renderTabs();
+    select(idx);
+  } catch (e) {
+    showError(e);
+  }
+}
+
+function renderTabs() {
+  const el = document.getElementById("weeks");
+  el.innerHTML = "";
+  tabs.forEach((t, i) => {
+    const b = document.createElement("button");
+    b.textContent = t.label;
+    b.onclick = () => select(i);
+    el.appendChild(b);
+  });
+}
+
+async function select(i) {
+  current = i;
+  const buttons = document.querySelectorAll(".weeks button");
+  buttons.forEach((b, j) => b.classList.toggle("active", j === i));
+  buttons[i].scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+  document.getElementById("games").innerHTML = '<div class="msg">Loading…</div>';
+  await load(i);
+}
+
+async function load(i) {
+  clearTimeout(refreshTimer);
+  const t = tabs[i];
+  try {
+    const data = await getJSON({ dates: season, seasontype: t.type, week: t.week });
+    if (i !== current) return; // user switched tabs meanwhile
+    render(data.events || []);
+    if ((data.events || []).some(e => e.status.type.state === "in")) {
+      refreshTimer = setTimeout(() => load(i), 30000);
+    }
+  } catch (e) {
+    if (i === current) showError(e);
+  }
+}
+
+function render(events) {
+  const main = document.getElementById("games");
+  if (!events.length) {
+    main.innerHTML = '<div class="msg">No games scheduled yet.</div>';
+    return;
+  }
+  events.sort((a, b) => new Date(a.date) - new Date(b.date));
+  const byDay = {};
+  for (const e of events) {
+    const day = new Date(e.date).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+    (byDay[day] ||= []).push(e);
+  }
+  main.innerHTML = Object.entries(byDay).map(([day, games]) =>
+    `<div class="day">${day}</div><div class="grid">${games.map(gameCard).join("")}</div>`
+  ).join("");
+}
+
+function gameCard(e) {
+  const comp = e.competitions[0];
+  const state = e.status.type.state; // pre | in | post
+  const teams = [...comp.competitors].sort((a, b) => (a.homeAway === "away" ? -1 : 1));
+  const rows = teams.map(c => {
+    const loser = state === "post" && c.winner === false && teams.some(o => o.winner);
+    const rec = c.records?.[0]?.summary;
+    return `<div class="row ${loser ? "loser" : ""}">
+      <img src="${c.team.logo || ""}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+      <span class="name">${esc(c.team.displayName)}${rec ? `<span class="rec">(${esc(rec)})</span>` : ""}</span>
+      <span class="score">${state === "pre" ? "" : esc(c.score)}</span>
+    </div>`;
+  }).join("");
+  const detail = state === "pre"
+    ? new Date(e.date).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    : e.status.type.shortDetail;
+  const tv = comp.broadcasts?.[0]?.names?.join(", ") || "";
+  return `<div class="game">${rows}
+    <div class="status ${state === "in" ? "live" : ""}"><span>${esc(detail)}</span><span>${esc(tv)}</span></div>
+  </div>`;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function showError(e) {
+  document.getElementById("games").innerHTML =
+    `<div class="msg">Couldn't load scores (${esc(e.message)}). Try refreshing.</div>`;
+}
+
+init();
+</script>
+</body>
+</html>
